@@ -48,7 +48,8 @@ ENTRYPOINT ["/erts/bin/erlexec", "-noshell", "-s", "elixir", "start_cli", \
   "-extra", "--no-halt"]
 ```
 
-See `examples/minimal` for a complete two-stage Dockerfile.
+See `examples/minimal` for complete two-stage Dockerfiles of both modes
+(`Dockerfile` for `:no_shell`, `Dockerfile.shell` for `:shell`).
 
 ## Options
 
@@ -64,7 +65,9 @@ steps: [:assemble, &ScratchRelease.step(&1, mode: :shell, include: [:ca_certific
   `bin/<name>` script needs (deduplicated: on busybox systems the binary is
   copied once and the tools become symlinks), so `start`, `remote`, `rpc`,
   `stop` and the daemon commands keep working. The entrypoint is
-  `["/bin/<name>", "start"]`.
+  `["/bin/<name>", "start"]`. Distribution and epmd work inside the
+  container: the integration suite `docker exec`s `rpc` against a running
+  node.
 * `include: [:ca_certificates]` — copies the build image's CA bundle
   (`/etc/ssl/certs/ca-certificates.crt`). Consider the
   [`castore`](https://hex.pm/packages/castore) package instead — certificates

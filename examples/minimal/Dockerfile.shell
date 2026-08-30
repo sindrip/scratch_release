@@ -1,0 +1,27 @@
+# Shell-mode variant: the image keeps the stock bin/minimal launch script,
+# plus busybox and the coreutils it needs. Build from the repository root:
+#
+#   docker build -f examples/minimal/Dockerfile.shell -t minimal-shell .
+#   docker run --rm minimal-shell
+
+ARG BASE_IMAGE=elixir:1.20-alpine
+
+FROM ${BASE_IMAGE} AS builder
+ENV MIX_ENV=prod
+ENV SCRATCH_RELEASE_PATH=/scratch_release
+ENV SCRATCH_RELEASE_MODE=shell
+RUN mix local.hex --force
+
+WORKDIR /scratch_release
+COPY mix.exs ./
+COPY lib lib
+
+WORKDIR /app
+COPY examples/minimal/mix.exs ./
+COPY examples/minimal/config config
+COPY examples/minimal/lib lib
+RUN mix release --path /release
+
+FROM scratch
+COPY --from=builder /release /
+ENTRYPOINT ["/bin/minimal", "start"]

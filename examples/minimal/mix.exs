@@ -26,10 +26,16 @@ defmodule Minimal.MixProject do
   end
 
   defp releases do
+    mode =
+      case System.get_env("SCRATCH_RELEASE_MODE", "no_shell") do
+        "no_shell" -> :no_shell
+        "shell" -> :shell
+      end
+
     [
       minimal: [
         include_executables_for: [:unix],
-        steps: [:assemble, &ScratchRelease.step/1]
+        steps: [:assemble, &ScratchRelease.step(&1, mode: mode)]
       ]
     ]
   end
