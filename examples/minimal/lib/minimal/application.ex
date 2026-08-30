@@ -1,6 +1,4 @@
 defmodule Minimal.Application do
-  # See https://hexdocs.pm/elixir/Application.html
-  # for more information on OTP Applications
   @moduledoc false
 
   use Application
@@ -9,16 +7,18 @@ defmodule Minimal.Application do
 
   @impl true
   def start(_type, _args) do
-    Logger.info("Started Application")
+    Logger.info(Application.fetch_env!(:minimal, :greeting))
 
     children = [
-      # Starts a worker by calling: Minimal.Worker.start_link(arg)
-      # {Minimal.Worker, arg}
+      # Exit once boot has finished so `docker run` returns; a real
+      # application keeps its supervision tree running instead.
+      {Task,
+       fn ->
+         Process.sleep(500)
+         System.stop(0)
+       end}
     ]
 
-    # See https://hexdocs.pm/elixir/Supervisor.html
-    # for other strategies and supported options
-    opts = [strategy: :one_for_one, name: Minimal.Supervisor]
-    Supervisor.start_link(children, opts)
+    Supervisor.start_link(children, strategy: :one_for_one, name: Minimal.Supervisor)
   end
 end

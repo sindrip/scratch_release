@@ -1,144 +1,144 @@
 defmodule ScratchRelease do
   @moduledoc """
-  Documentation for `ScratchRelease`.
+  A `mix release` step that packages a release so it can run in a
+  `FROM scratch` docker image.
+
+  The release directory becomes the image root: the dynamic loader is read
+  from the ELF `PT_INTERP` header of the release's own executables, that
+  loader is asked (`--list`, the mechanism behind `ldd`) for the transitive
+  shared-library closure of every executable and NIF in the release, and the
+  closure is copied to its original absolute paths inside the release. In the
+  default `:no_shell` mode the exact VM invocation is captured from the
+  release's own launch scripts, so the image starts `erlexec` directly and
+  ships no shell at all.
+
+  Add the step after `:assemble` and build the release inside your Linux
+  build container:
+
+      defp releases do
+        [
+          my_app: [
+            include_executables_for: [:unix],
+            steps: [:assemble, &ScratchRelease.step/1]
+          ]
+        ]
+      end
+
+  The step writes a generated `Dockerfile.scratch` into the release root
+  containing the runtime stage for your Dockerfile.
   """
 
-  @core_tools [
-    "sh",
-    "readlink",
-    "dirname",
-    "cut",
-    "sed",
-    "cat",
-    "grep",
-    "basename",
-    "od",
-    "awk"
-  ]
+  alias ScratchRelease.{Boot, Closure, Exec, Plan}
+
+  @modes [:no_shell, :shell]
+  @includes [:ca_certificates, :tmp]
 
   @doc """
-  This step can be placed anywhere in the release steps, but ideally should be placed at the end.
+  The release step.
 
-  It appends `&move_release_files/1` and `&assemble/1` to the release steps.
+  Options are passed by closing over them:
 
-  example: [
-    include_executables_for: [:unix],
-    steps: [:assemble, &ScratchRelease.release/1]
-  ]
+      steps: [:assemble, &ScratchRelease.step(&1, mode: :shell)]
+
+    * `:mode` - `:no_shell` (default) ships no shell; the generated
+      runtime stage starts `erlexec` directly. `:shell` also copies the
+      shell and coreutils the stock `bin/<name>` script needs, keeping all
+      of its commands (`start`, `remote`, `rpc`, ...) working.
+
+    * `:include` - extras: `:ca_certificates` copies the build image's CA
+      bundle, `:tmp` creates a `tmp/` directory in the image root.
+
+    * `:dry_run` - print the plan instead of executing it.
+
+  ## What `:no_shell` gives up
+
+  `os:cmd/1` and `:erlang.open_port({:spawn, _}, _)` need `/bin/sh` and will
+  fail; `bin/<name> remote`, `rpc`, `stop` and the daemon commands need the
+  scripts. Distribution is off unless configured in `vm.args` (use the
+  epmd-less flags the stock template suggests). Releases that set
+  `reboot_system_after_config: true` are refused - the reboot path rewrites
+  `sys.config` at boot, which the read-only invocation does not support.
   """
-  @spec release(Mix.Release.t()) :: Mix.Release.t()
-  def release(%Mix.Release{steps: steps} = release) do
-    %Mix.Release{release | steps: steps ++ [&move_release_files/1, &assemble/1]}
-  end
+  @spec step(Mix.Release.t(), keyword()) :: Mix.Release.t()
+  def step(%Mix.Release{} = release, opts \\ []) do
+    opts = validate!(release, opts)
 
-  @doc """
-  This step should be put after `:assemble` in the release steps.
+    tools = if opts[:mode] == :shell, do: Closure.tools(), else: []
+    closure = Closure.of(release, Enum.map(tools, fn {_path, real} -> real end))
+    boot = if opts[:mode] == :no_shell, do: Boot.capture(release), else: nil
+    plan = Plan.build(release, closure, tools, boot, opts)
 
-  It moves all the release files into a new directory with the name of the release.
-  """
-  @spec move_release_files(Mix.Release.t()) :: Mix.Release.t()
-  def move_release_files(%Mix.Release{name: name, path: path} = release) do
-    app_name = Atom.to_string(name)
-
-    files_to_move =
-      File.ls!(path)
-      |> Enum.filter(&(&1 != app_name))
-
-    new_app_path = Path.join(path, app_name)
-
-    File.mkdir(new_app_path)
-
-    for f <- files_to_move do
-      file_path = Path.join(path, f)
-      new_file_path = Path.join(new_app_path, f)
-
-      File.cp_r!(file_path, new_file_path, on_conflict: fn _, _ -> false end)
-      File.rm_rf!(file_path)
-    end
-
-    release
-  end
-
-  @doc """
-  This step should be put after `/move_release_files/1` in the release steps.
-
-  It copies all required binaries and dynamic libraries to the root of the release.
-
-  example: [
-    include_executables_for: [:unix],
-    steps: [:assemble, &ScratchRelease.move_release_files/1, &ScratchRelease.assemble/1]
-  ]
-  """
-  @spec assemble(Mix.Release.t()) :: Mix.Release.t()
-  def assemble(%Mix.Release{path: path} = release) do
-    core_tools_paths = which(@core_tools)
-    release_files = list_files(path)
-
-    dynamic_libs =
-      (core_tools_paths ++ release_files)
-      |> Enum.flat_map(&dynamic_libraries/1)
-      |> Enum.uniq()
-
-    (core_tools_paths ++ dynamic_libs)
-    |> Enum.each(&copy_to_release(release, &1))
-
-    release
-  end
-
-  defp which(binaries) do
-    {output, 0} = System.cmd("which", binaries)
-
-    String.split(output)
-    |> Enum.map(&String.trim/1)
-  end
-
-  defp list_files(path) do
-    if File.dir?(path) do
-      File.ls!(path)
-      |> Enum.map(&Path.join(path, &1))
-      |> Enum.flat_map(&list_files/1)
+    if opts[:dry_run] do
+      Enum.each(plan, &Mix.shell().info(["* plan ", inspect(&1)]))
     else
-      [path]
+      Exec.run(plan, release.path)
+      announce(release, plan)
     end
+
+    release
   end
 
-  defp copy_to_release(%Mix.Release{path: path}, file) do
-    new_path = Path.join(path, file)
-    new_dir = Path.dirname(new_path)
-    :ok = File.mkdir_p(new_dir)
-    :ok = File.cp(file, new_path)
+  defp validate!(release, opts) do
+    opts = Keyword.validate!(opts, mode: :no_shell, include: [], dry_run: false)
+
+    unless :os.type() == {:unix, :linux} do
+      Mix.raise(
+        "scratch_release packages Linux releases and must run inside the Linux " <>
+          "build container, got: #{inspect(:os.type())}"
+      )
+    end
+
+    unless opts[:mode] in @modes do
+      Mix.raise(
+        "unknown scratch_release mode #{inspect(opts[:mode])}, expected one of #{inspect(@modes)}"
+      )
+    end
+
+    case Enum.reject(opts[:include], &(&1 in @includes)) do
+      [] ->
+        :ok
+
+      unknown ->
+        Mix.raise(
+          "unknown scratch_release includes #{inspect(unknown)}, expected a subset of #{inspect(@includes)}"
+        )
+    end
+
+    unless release.erts_source do
+      Mix.raise("scratch_release needs the ERTS bundled in the release, set include_erts: true")
+    end
+
+    if String.contains?(release.path, " ") do
+      Mix.raise("scratch_release cannot handle a release path containing spaces: #{release.path}")
+    end
+
+    if opts[:mode] == :no_shell and release.config_providers != [] and
+         Keyword.get(release.options, :reboot_system_after_config, false) do
+      Mix.raise(
+        "reboot_system_after_config: true rewrites sys.config at boot and is not " <>
+          "supported in :no_shell mode; drop it or use mode: :shell"
+      )
+    end
+
+    if :ca_certificates in opts[:include] and not File.exists?(Plan.ca_bundle()) do
+      Mix.raise(
+        "include: [:ca_certificates] requested but #{Plan.ca_bundle()} does not exist; " <>
+          "install the ca-certificates package in the build image"
+      )
+    end
+
+    opts
   end
 
-  defp dynamic_libraries(file) do
-    case System.cmd("ldd", [file], stderr_to_stdout: true) do
-      {output, 0} ->
-        String.split(output, "\n")
-        |> Enum.map(&parse_ldd/1)
-        |> Enum.filter(&is_binary/1)
+  defp announce(release, plan) do
+    copies = Enum.count(plan, &match?({:copy, _, _}, &1))
 
-      {_output, _exit_code} ->
-        []
-    end
-  end
-
-  defp parse_ldd(nil), do: nil
-
-  defp parse_ldd(line) do
-    lib = String.split(line)
-
-    case lib do
-      [_, "=>", absolute_path, _] ->
-        absolute_path
-
-      [absolute_path, _] ->
-        if String.contains?(absolute_path, "ld-linux") do
-          absolute_path
-        else
-          nil
-        end
-
-      _ ->
-        nil
-    end
+    Mix.shell().info([
+      :green,
+      "* scratch_release ",
+      :reset,
+      "copied #{copies} runtime files into the release, " <>
+        "wrote #{Path.join(release.path, "Dockerfile.scratch")}"
+    ])
   end
 end

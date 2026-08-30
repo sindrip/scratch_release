@@ -5,14 +5,13 @@ defmodule Minimal.MixProject do
     [
       app: :minimal,
       version: "0.1.0",
-      elixir: "~> 1.14",
+      elixir: "~> 1.15",
       start_permanent: Mix.env() == :prod,
       deps: deps(),
       releases: releases()
     ]
   end
 
-  # Run "mix help compile.app" to learn about applications.
   def application do
     [
       extra_applications: [:logger],
@@ -20,10 +19,9 @@ defmodule Minimal.MixProject do
     ]
   end
 
-  # Run "mix help deps" to learn about dependencies.
   defp deps do
     [
-      {:scratch_release, "~> 0.1.0", runtime: false}
+      {:scratch_release, path: System.get_env("SCRATCH_RELEASE_PATH", "../.."), runtime: false}
     ]
   end
 
@@ -31,7 +29,7 @@ defmodule Minimal.MixProject do
     [
       minimal: [
         include_executables_for: [:unix],
-        steps: [:assemble, &ScratchRelease.release/1]
+        steps: [:assemble, &ScratchRelease.step/1]
       ]
     ]
   end
